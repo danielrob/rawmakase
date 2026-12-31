@@ -674,6 +674,29 @@ impl Editor {
         self.open_paths(paths);
     }
 
+    /// Opens the files another app sent, once the editor can: a
+    /// catalog still opening, first-run setup, a window that is open, work under way
+    /// or a close would hide, refuse or replace them. The app that sent them was told they opened,
+    /// so until then they stay where they wait.
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) fn open_when_free(&mut self) {
+        if self.free_for_files() {
+            self.open_paths(crate::window_platform::open_files::take());
+        }
+    }
+    /// Whether nothing would hide, refuse or replace files opened now.
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) fn free_for_files(&self) -> bool {
+        !(self.core.activity.is_busy()
+            || self.core.activity.is_importing()
+            || self.auto_sync_busy()
+            // Leaving the photo would end the edit before Auto Sync has it.
+            || self.core.document.edit.history().in_gesture()
+            || self.onboarding.visible
+            || self.workspace_modal()
+            || !self.file_ops.is_idle()
+            || self.core.close.is_active())
+    }
     /// Routes external paths (CLI launch, file manager open, or drag-and-drop).
     pub(in crate::app) fn open_paths(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {

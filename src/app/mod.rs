@@ -1036,6 +1036,8 @@ impl eframe::App for Editor {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let host = crate::app::shell::workspace::host_state_from_ctx(ctx, false);
         let schedule = self.tick(host);
+        #[cfg(target_os = "macos")]
+        self.take_sent_files(ctx);
         self.presentation.flush_retired();
         crate::app::shell::workspace::apply_tick_schedule(ctx, schedule);
     }
@@ -1241,6 +1243,8 @@ fn run_window(
             cumulative_pass_nr: 0,
         });
     });
+    #[cfg(target_os = "macos")]
+    crate::window_platform::open_files::install();
     let mut app = SurfaceGate {
         inner: eframe::create_native(
             "RAWmakase",
@@ -1252,6 +1256,8 @@ fn run_window(
                 let mut editor = Editor::new(cc, paths, session, launch, libraries);
                 #[cfg(target_os = "macos")]
                 {
+                    let ctx = cc.egui_ctx.clone();
+                    crate::window_platform::open_files::wake_with(move || ctx.request_repaint());
                     let ctx = cc.egui_ctx.clone();
                     editor.native_menu =
                         crate::window_platform::menu::install(move || ctx.request_repaint());

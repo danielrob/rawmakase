@@ -457,6 +457,11 @@ impl FileOps {
             State::AddImportRunning(_) => "AddImportRunning".into(),
         }
     }
+    /// Whether no file operation is open or running.
+    #[cfg(target_os = "macos")]
+    pub(in crate::app) fn is_idle(&self) -> bool {
+        matches!(self.state, State::Idle)
+    }
     /// Whether a dialog of a file operation with a field or a list is
     /// open: keys go to it, not to the photos behind.
     pub(in crate::app) fn dialog_open(&self) -> bool {

@@ -1,10 +1,12 @@
 //! Window-bound platform integration: display color management, macOS native
-//! menu transport, quit/close-guard wiring, title bar handling, the Windows
-//! taskbar icon and Wayland tablet input. Kept separate from [`crate::platform`]
-//! so window-free modules (`catalog_session`, `thumbnail`, etc.) never depend
-//! on `winit`, `egui`, or window-bound OS adapters.
+//! menu transport, files macOS opens in the app, quit/close-guard wiring, title
+//! bar handling, the Windows taskbar icon and Wayland tablet input. Kept
+//! separate from [`crate::platform`] so window-free modules (`catalog_session`,
+//! `thumbnail`, etc.) never depend on `winit`, `egui`, or window-bound OS adapters.
 pub(crate) mod display;
 pub(crate) mod menu;
+#[cfg(target_os = "macos")]
+pub(crate) mod open_files;
 pub(crate) mod quit;
 #[cfg(target_os = "linux")]
 pub(crate) mod tablet;

@@ -3534,6 +3534,12 @@ impl Editor {
         if !dropped.is_empty() {
             self.dropped(dropped);
         }
+        // What this frame closed may have kept files waiting. `logic` opens them in the
+        // next one, unless what closed was the question whether to quit.
+        #[cfg(target_os = "macos")]
+        if crate::window_platform::open_files::waiting() && self.free_for_files() {
+            ctx.request_repaint();
+        }
     }
 }
 
@@ -3976,6 +3982,19 @@ fn refuse_close(ctx: &egui::Context) {
     if ctx.input(|i| i.viewport().minimized == Some(true)) {
         ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
         ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
+    }
+}
+
+#[cfg(target_os = "macos")]
+impl Editor {
+    /// Opens the files other apps sent that wait, unless the window is
+    /// closing. A pass egui runs again may come after Quit was chosen and before
+    /// the window hears of it: only the first does.
+    pub(in crate::app) fn take_sent_files(&mut self, ctx: &egui::Context) {
+        if ctx.current_pass_index() > 0 || ctx.input(|i| i.viewport().close_requested()) {
+            return;
+        }
+        self.open_when_free();
     }
 }
 
