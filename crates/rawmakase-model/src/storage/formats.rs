@@ -118,6 +118,73 @@ mod tests {
             assert_eq!(RasterFormat::of(Path::new(name)), None, "{name}");
         }
     }
+    fn packaged(name: &str) -> String {
+        std::fs::read_to_string(
+            Path::new(&std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR"))
+                .join("../../packaging")
+                .join(name),
+        )
+        .unwrap()
+    }
+    /// The Mac app's Info.plist lists every format RAWmakase opens, and no other, so
+    /// Finder's Open With offers it, and asks to be the default app for none.
+    #[test]
+    fn the_mac_app_lists_every_format_it_opens() {
+        let plist = packaged("macos/Info.plist");
+        let contents = plist.split("<key>LSItemContentTypes</key>").skip(1);
+        let extensions = plist.split("<key>CFBundleTypeExtensions</key>").skip(1);
+        let mut listed: Vec<&str> = contents
+            .chain(extensions)
+            .filter_map(|after| after.split("</array>").next())
+            .flat_map(|array| array.split("<string>").skip(1))
+            .filter_map(|item| item.split("</string>").next())
+            .collect();
+        listed.sort_unstable();
+        // Every RAW type macOS knows is a camera RAW image; it knows no type for the
+        // other three. X3F, which RAWmakase doesn't decode, is left out.
+        let mut wanted = vec!["public.camera-raw-image", "k25", "kdc", "mef"];
+        for format in RasterFormat::ALL {
+            wanted.extend(match format {
+                RasterFormat::Jpeg => &["public.jpeg"][..],
+                RasterFormat::Tiff => &["public.tiff"],
+                RasterFormat::Png => &["public.png"],
+                RasterFormat::Webp => &["org.webmproject.webp"],
+                RasterFormat::Avif => &["public.avif"],
+                RasterFormat::Heif => &["public.heic", "public.heif"],
+                RasterFormat::Jxl => &["public.jpeg-xl"],
+            });
+        }
+        wanted.sort_unstable();
+        assert_eq!(listed, wanted);
+        let ranks = plist.matches("<key>LSHandlerRank</key>").count();
+        assert_eq!(ranks, plist.matches("<key>CFBundleTypeRole</key>").count());
+        assert_eq!(ranks, plist.matches("<string>Alternate</string>").count());
+    }
+    /// The Windows installer lists every extension RAWmakase opens, so Explorer's
+    /// Open With offers it, and no other. It leaves out X3F and GPR, which
+    /// RAWmakase doesn't decode.
+    #[test]
+    fn the_windows_installer_lists_every_extension_it_opens() {
+        let installer = packaged("windows/rawmakase.iss");
+        let mut listed: Vec<&str> = installer
+            .lines()
+            .filter(|line| line.contains("SupportedTypes"))
+            .filter_map(|line| line.split("ValueName: \".").nth(1)?.split('"').next())
+            .collect();
+        listed.sort_unstable();
+        let mut wanted: Vec<&str> = super::super::files::RAW_EXTENSIONS
+            .into_iter()
+            .filter(|extension| !["x3f", "gpr"].contains(extension))
+            .chain(
+                RasterFormat::ALL
+                    .iter()
+                    .flat_map(|f| f.extensions())
+                    .copied(),
+            )
+            .collect();
+        wanted.sort_unstable();
+        assert_eq!(listed, wanted);
+    }
     #[test]
     fn each_extension_is_lower_case_and_names_one_format_and_no_raw() {
         for format in RasterFormat::ALL {

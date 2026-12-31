@@ -17,9 +17,19 @@ use crate::model::recipe::Recipe;
 use eframe::egui::{self, Vec2};
 use std::{path::PathBuf, sync::mpsc};
 
+/// What this copy was launched with.
+pub(crate) struct Launched {
+    paths: Vec<PathBuf>,
+    /// What launches after it open here, and the photos in `paths` with them
+    /// ([`Listener::opens_launch`](crate::window_platform::running::Listener::opens_launch)).
+    later: Option<crate::window_platform::running::Listener>,
+}
+
 pub(crate) struct Editor {
     /// UI-free desktop core state and infrastructure.
     pub(in crate::app) core: Box<core::AppCore>,
+    /// What launches after this one open here; none in an isolated test.
+    later_launches: Option<crate::window_platform::running::Listener>,
     #[cfg(target_os = "macos")]
     native_menu: bool,
     /// The key map's commands chosen from the menu, run by the next frame's
@@ -350,7 +360,7 @@ impl Editor {
 impl Editor {
     pub(crate) fn new(
         cc: &eframe::CreationContext<'_>,
-        paths: Vec<PathBuf>,
+        launched: Launched,
         session: crate::app::preferences::session::Session,
         launch: crate::updates::Launch,
         libraries: crate::libraries::Libraries,
@@ -406,7 +416,7 @@ impl Editor {
         };
         let mut editor = Self::with_backend(
             &cc.egui_ctx,
-            paths,
+            launched,
             session,
             Some(crate::environment::data_dir().join("session.json")),
             render_backend,
@@ -461,18 +471,19 @@ impl Editor {
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
     ) -> Self {
-        Self::with_context_paths(ctx, path.into_iter().collect(), session, session_file)
+        let paths = path.into_iter().collect();
+        Self::with_context_launched(ctx, Launched { paths, later: None }, session, session_file)
     }
     #[cfg(test)]
-    fn with_context_paths(
+    fn with_context_launched(
         ctx: &egui::Context,
-        paths: Vec<PathBuf>,
+        launched: Launched,
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
     ) -> Self {
         let mut editor = Self::with_backend(
             ctx,
-            paths,
+            launched,
             session,
             session_file,
             worker::RenderBackend::Cpu,
@@ -497,13 +508,14 @@ impl Editor {
     }
     fn with_backend(
         ctx: &egui::Context,
-        paths: Vec<PathBuf>,
+        launched: Launched,
         session: crate::app::preferences::session::Session,
         session_file: Option<PathBuf>,
         backend: worker::RenderBackend,
         render_state: Option<eframe::egui_wgpu::RenderState>,
         libraries: crate::libraries::Libraries,
     ) -> Self {
+        let Launched { paths, later } = launched;
         crate::app::ui::theme::apply(
             ctx,
             crate::app::ui::theme::Palette::DEFAULT,
@@ -722,6 +734,7 @@ impl Editor {
         }));
         let mut app = Self {
             core,
+            later_launches: later,
             #[cfg(target_os = "macos")]
             native_menu: false,
             #[cfg(any(target_os = "macos", test))]
@@ -878,7 +891,12 @@ impl Editor {
             } else if first_catalog {
                 app.open_default_catalog(ctx);
             }
-            if !paths.is_empty() {
+            // Else they come from the queue, with those of the launches beside it.
+            let queued = app
+                .later_launches
+                .as_ref()
+                .is_some_and(|l| l.opens_launch());
+            if !paths.is_empty() && !queued {
                 app.open_paths(paths);
             }
         }
@@ -1036,6 +1054,7 @@ impl eframe::App for Editor {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let host = crate::app::shell::workspace::host_state_from_ctx(ctx, false);
         let schedule = self.tick(host);
+        self.take_sent_files(ctx);
         self.presentation.flush_retired();
         crate::app::shell::workspace::apply_tick_schedule(ctx, schedule);
     }
@@ -1182,7 +1201,8 @@ fn windows_window_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Runs the desktop app, opening photos with `libraries`. A panic that ends it
+/// Runs the desktop app, opening photos with `libraries`, or hands `paths` to the
+/// copy already running ([`running`](crate::window_platform::running)). A panic that ends it
 /// is an error, and every panic is recorded in the crash log; see
 /// [`crash_log`](shell::crash_log).
 pub fn run(
@@ -1191,11 +1211,19 @@ pub fn run(
     libraries: crate::libraries::Libraries,
 ) -> anyhow::Result<()> {
     crate::app::shell::crash_log::install();
-    crate::app::shell::crash_log::run_catching(|| run_window(paths, launch, libraries))
+    crate::app::shell::crash_log::run_catching(|| {
+        use crate::window_platform::running;
+        let later = match running::folder().map(|folder| running::launch(&folder, &paths)) {
+            Some(running::Launch::Sent) => return Ok(()),
+            Some(running::Launch::Open(later)) => Some(later),
+            None => None,
+        };
+        run_window(Launched { paths, later }, launch, libraries)
+    })
 }
 
 fn run_window(
-    paths: Vec<PathBuf>,
+    launched: Launched,
     launch: crate::updates::Launch,
     libraries: crate::libraries::Libraries,
 ) -> anyhow::Result<()> {
@@ -1241,6 +1269,8 @@ fn run_window(
             cumulative_pass_nr: 0,
         });
     });
+    #[cfg(target_os = "macos")]
+    crate::window_platform::open_files::install();
     let mut app = SurfaceGate {
         inner: eframe::create_native(
             "RAWmakase",
@@ -1249,9 +1279,15 @@ fn run_window(
                 // The event loop has built the app menu by now.
                 crate::window_platform::quit::through_close_guard(cc);
                 #[allow(unused_mut)]
-                let mut editor = Editor::new(cc, paths, session, launch, libraries);
+                let mut editor = Editor::new(cc, launched, session, launch, libraries);
+                if let Some(later) = &editor.later_launches {
+                    let ctx = cc.egui_ctx.clone();
+                    later.wake_with(std::sync::Arc::new(move || ctx.request_repaint()));
+                }
                 #[cfg(target_os = "macos")]
                 {
+                    let ctx = cc.egui_ctx.clone();
+                    crate::window_platform::open_files::wake_with(move || ctx.request_repaint());
                     let ctx = cc.egui_ctx.clone();
                     editor.native_menu =
                         crate::window_platform::menu::install(move || ctx.request_repaint());

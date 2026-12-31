@@ -1,16 +1,43 @@
 //! Window-bound platform integration: display color management, macOS native
-//! menu transport, quit/close-guard wiring, title bar handling, the Windows
-//! taskbar icon and Wayland tablet input. Kept separate from [`crate::platform`]
-//! so window-free modules (`catalog_session`, `thumbnail`, etc.) never depend
-//! on `winit`, `egui`, or window-bound OS adapters.
+//! menu transport, files macOS opens in the app, quit/close-guard wiring, title
+//! bar handling, the Windows taskbar icon and Wayland tablet input. Kept
+//! separate from [`crate::platform`] so window-free modules (`catalog_session`,
+//! `thumbnail`, etc.) never depend on `winit`, `egui`, or window-bound OS adapters.
 pub(crate) mod display;
 pub(crate) mod menu;
+#[cfg(target_os = "macos")]
+pub(crate) mod open_files;
 pub(crate) mod quit;
+pub(crate) mod running;
 #[cfg(target_os = "linux")]
 pub(crate) mod tablet;
 pub(crate) mod titlebar;
 #[cfg(target_os = "linux")]
 mod wayland;
+
+/// Windows lets only the program in front bring a window forward. A launch that
+/// hands over its photos may be it, and lets the running copy do so in its place.
+fn let_running_copy_come_forward() {
+    #[cfg(windows)]
+    {
+        use windows_sys::Win32::UI::WindowsAndMessaging::{ASFW_ANY, AllowSetForegroundWindow};
+        // SAFETY: it takes a constant and touches no memory of this process.
+        unsafe { AllowSetForegroundWindow(ASFW_ANY) };
+    }
+}
+
+/// Brings the app forward, shown again after Hide: winit focuses no window of a
+/// hidden app, whose windows are not visible yet right after it is shown.
+#[cfg(target_os = "macos")]
+pub(crate) fn bring_app_forward() {
+    if let Some(main_thread) = objc2::MainThreadMarker::new() {
+        let app = objc2_app_kit::NSApplication::sharedApplication(main_thread);
+        app.unhide(None);
+        // `activate` needs macOS 14; RAWmakase supports macOS 11.
+        #[allow(deprecated)]
+        app.activateIgnoringOtherApps(true);
+    }
+}
 
 /// The Windows taskbar uses the window class icon. eframe sets the title-bar
 /// icon with `WM_SETICON` and leaves the class on the generic application icon.

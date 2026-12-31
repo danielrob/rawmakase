@@ -1379,7 +1379,7 @@ fn removing_the_source_photo_keeps_the_others_undo() -> anyhow::Result<()> {
 /// long enough is refused, not taken as done.
 #[test]
 fn closing_and_leaving_wait_for_auto_sync() -> anyhow::Result<()> {
-    let (_d, mut e, photos) = auto_syncing()?;
+    let (d, mut e, photos) = auto_syncing()?;
     let release = hold_batches(&mut e);
     edit(&mut e, |r| r.exposure = 0.5);
     assert_eq!(
@@ -1396,6 +1396,11 @@ fn closing_and_leaving_wait_for_auto_sync() -> anyhow::Result<()> {
         "{}",
         e.core.messages.line()
     );
+    // A photo another app sends would be refused as leaving is: it waits.
+    let later = crate::app::testing::later_launch(&mut e, &[d.path().join("sent.ARW")]);
+    e.open_when_free();
+    assert!(!e.later_launches.as_ref().unwrap().take().is_empty());
+    drop(later);
     release.send(())?;
     settle(&mut e);
     assert_eq!(e.closing_waits_for(), None);
