@@ -116,6 +116,15 @@ Assert-AuthenticodeSignature -Path $dxcDll -ExpectedOrganization $microsoftOrg
 $reported = (& $exe --version | Out-String).Trim()
 if ($reported -ne "rawmakase $Version") { throw "Installed app reports '$reported', expected 'rawmakase $Version'" }
 
+# Open With: the installed app's command, for the photos it opens. The tests of
+# rawmakase-model compare the whole list with the formats.
+$openWith = 'HKCU:\Software\Classes\Applications\rawmakase.exe'
+$command = (Get-Item "$openWith\shell\open\command").GetValue('')
+if ($command -ne "`"$exe`" `"%1`"") { throw "Open With runs '$command'" }
+foreach ($extension in '.cr3', '.jpg') {
+    if ((Get-Item "$openWith\SupportedTypes").GetValueNames() -notcontains $extension) { throw "Open With does not list $extension" }
+}
+
 # The bundled extensions' programs: installed beside the app, built for this
 # Windows and importing only Windows' DLLs; MCP's found by `rawmakase mcp`,
 # which completes an MCP initialize, in the folder where the app looks for
@@ -206,4 +215,5 @@ if (Test-Path $mcpProgram) { throw 'Uninstall left the MCP program behind' }
 if (Test-Path $midiProgram) { throw 'Uninstall left the MIDI program behind' }
 if (Test-Path $aiMasksProgram) { throw 'Uninstall left the AI masks program behind' }
 if (Test-Path $s3Program) { throw 'Uninstall left the S3 program behind' }
+if (Test-Path $openWith) { throw 'Uninstall left Open With behind' }
 "Installed, reported '$reported' and uninstalled cleanly"

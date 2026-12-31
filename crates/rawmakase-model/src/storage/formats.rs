@@ -160,6 +160,31 @@ mod tests {
         assert_eq!(ranks, plist.matches("<key>CFBundleTypeRole</key>").count());
         assert_eq!(ranks, plist.matches("<string>Alternate</string>").count());
     }
+    /// The Windows installer lists every extension RAWmakase opens, so Explorer's
+    /// Open With offers it, and no other. It leaves out X3F and GPR, which
+    /// RAWmakase doesn't decode.
+    #[test]
+    fn the_windows_installer_lists_every_extension_it_opens() {
+        let installer = packaged("windows/rawmakase.iss");
+        let mut listed: Vec<&str> = installer
+            .lines()
+            .filter(|line| line.contains("SupportedTypes"))
+            .filter_map(|line| line.split("ValueName: \".").nth(1)?.split('"').next())
+            .collect();
+        listed.sort_unstable();
+        let mut wanted: Vec<&str> = super::super::files::RAW_EXTENSIONS
+            .into_iter()
+            .filter(|extension| !["x3f", "gpr"].contains(extension))
+            .chain(
+                RasterFormat::ALL
+                    .iter()
+                    .flat_map(|f| f.extensions())
+                    .copied(),
+            )
+            .collect();
+        wanted.sort_unstable();
+        assert_eq!(listed, wanted);
+    }
     #[test]
     fn each_extension_is_lower_case_and_names_one_format_and_no_raw() {
         for format in RasterFormat::ALL {
