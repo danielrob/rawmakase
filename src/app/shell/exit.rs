@@ -31,6 +31,10 @@ impl Editor {
     ///
     /// Hosts invoke this (or [`Self::exit`]) before tearing down the GPU device.
     pub(in crate::app) fn exit_by(&mut self, until: Instant) -> task::Waited {
+        // A launch from now on opens its own window, or goes to another copy.
+        if let Some(later) = &self.later_launches {
+            later.stop();
+        }
         self.cancel_jobs();
         self.close_channels();
         let mut stopping = self.stop_workers(until);

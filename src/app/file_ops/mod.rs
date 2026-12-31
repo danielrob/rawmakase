@@ -458,7 +458,6 @@ impl FileOps {
         }
     }
     /// Whether no file operation is open or running.
-    #[cfg(target_os = "macos")]
     pub(in crate::app) fn is_idle(&self) -> bool {
         matches!(self.state, State::Idle)
     }

@@ -19,6 +19,21 @@ pub(in crate::app) fn settle_catalog(editor: &mut Editor, ctx: &egui::Context) {
     );
 }
 
+/// Has `files` sent to `editor` as a later launch of the app sends them, accepted
+/// and waiting to open. The folder returned is where the launches meet.
+pub(in crate::app) fn later_launch(
+    editor: &mut Editor,
+    files: &[std::path::PathBuf],
+) -> tempfile::TempDir {
+    use crate::window_platform::running::{Launch, launch, send_for_test};
+    let folder = tempfile::tempdir().expect("a folder for the launches");
+    let Launch::Open(later) = launch(folder.path(), &[]) else {
+        panic!("no other copy runs");
+    };
+    send_for_test(folder.path(), &later, files);
+    editor.later_launches = Some(later);
+    folder
+}
 /// An editor with a catalog of `names`, its Library open.
 pub(in crate::app) fn editor_with_catalog(
     names: &[&str],

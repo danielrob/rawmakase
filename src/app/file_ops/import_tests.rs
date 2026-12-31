@@ -2332,6 +2332,124 @@ fn opening_same_folder_under_different_spellings_produces_no_duplicate_rows() ->
     Ok(())
 }
 
+/// A window asking whether to quit accepts nothing from a later launch, nor does
+/// one closing after Quit was chosen, also in a pass egui runs again; it opens
+/// nothing accepted before either. That launch opens a window of its own.
+#[test]
+fn a_closing_window_takes_nothing_from_later_launches() -> anyhow::Result<()> {
+    use crate::window_platform::running::{Launch, launch};
+    use eframe::egui;
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    // Accepted before, and not opened yet.
+    let _folder = crate::app::testing::later_launch(&mut e, &[d.path().join("early.ARW")]);
+    let ctx = egui::Context::default();
+    let mut close = egui::RawInput::default();
+    close
+        .viewports
+        .entry(egui::ViewportId::ROOT)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    let mut output = ctx.run_ui(close, |ui| {
+        let ctx = ui.ctx().clone();
+        assert!(e.free_for_files());
+        e.take_sent_files(&ctx);
+    });
+    output.textures_delta.clear();
+    assert!(e.files_wait(), "opened while closing");
+    let mut output = ctx.run_ui(egui::RawInput::default(), |ui| {
+        let ctx = ui.ctx().clone();
+        if ctx.current_pass_index() == 0 {
+            ctx.request_discard("another pass");
+        } else {
+            e.take_sent_files(&ctx);
+        }
+    });
+    output.textures_delta.clear();
+    assert!(e.files_wait(), "opened in a pass run again");
+
+    let folder = tempfile::tempdir()?;
+    let Launch::Open(running) = launch(folder.path(), &[]) else {
+        panic!("no other copy runs");
+    };
+    let (woken, found) = std::sync::mpsc::channel();
+    running.wake_with(Arc::new(move || {
+        let _ = woken.send(());
+    }));
+    e.later_launches = Some(running);
+    let later = std::thread::spawn({
+        let (folder, photo) = (folder.path().to_path_buf(), d.path().join("b.ARW"));
+        move || matches!(launch(&folder, &[photo]), Launch::Sent)
+    });
+    e.core.close.set_confirm_quit(true);
+    e.core.close.on_close_requested();
+    found.recv_timeout(Duration::from_secs(9))?;
+    assert!(!e.accept_later_launches(), "accepted while asking");
+    e.later_launches = None;
+    assert!(!later.join().unwrap(), "the later launch opens the photo");
+    Ok(())
+}
+
+/// Files another app sends wait where they are while the editor would refuse, hide
+/// or lose them (a catalog opening, first-run setup, a window open, a close asked
+/// about), and open once it is free.
+#[test]
+fn files_other_apps_send_wait_until_the_editor_is_free() -> anyhow::Result<()> {
+    let (d, mut e, _) = editor_with_catalog(&["a.RAF"])?;
+    let shoot = d.path().join("shoot");
+    std::fs::create_dir_all(&shoot)?;
+    let [one, two, three] = ["one.ARW", "two.ARW", "three.ARW"].map(|n| shoot.join(n));
+    for file in [&one, &two, &three] {
+        std::fs::write(file, b"raw")?;
+    }
+    e.file_ops.import_reader = Some(dated_reader(&[]));
+    // The folder's other photos are listed too, unchecked.
+    let checked = |e: &mut Editor| -> Vec<String> {
+        let rows = e.file_ops.import_add_rows();
+        rows.into_iter().filter(|r| r.1).map(|r| r.0).collect()
+    };
+    let _running = crate::app::testing::later_launch(&mut e, &[one]);
+
+    // As while a catalog opens.
+    assert!(e.core.activity.begin_dialog());
+    e.open_when_free();
+    e.core.activity.finish_dialog();
+    assert!(!e.file_ops.dialog_open(), "opened while a catalog opens");
+
+    e.onboarding.visible = true;
+    e.open_when_free();
+    e.onboarding.visible = false;
+    assert!(!e.file_ops.dialog_open(), "opened behind first-run setup");
+
+    e.core.close.set_confirm_quit(true);
+    e.core.close.on_close_requested();
+    e.open_when_free();
+    e.core.close.answer_quit(false);
+    assert!(!e.file_ops.dialog_open(), "opened behind the quit question");
+
+    // A dial still turning, or a key held.
+    let dial = crate::app::develop::gestures::id::INSPECTOR;
+    let (turned, ()) = (e.core.document.edit).edit_gesture(dial, None, |r| r.exposure = 0.5);
+    assert!(turned);
+    e.open_when_free();
+    assert!(!e.file_ops.dialog_open(), "opened in the middle of an edit");
+    e.core.document.edit.cancel_gesture();
+
+    e.open_when_free();
+    settle(&mut e);
+    assert_eq!(checked(&mut e), ["one.ARW"]);
+
+    // Two more while Import Photos is open: they don't replace what it shows.
+    let _running = crate::app::testing::later_launch(&mut e, &[two, three]);
+    e.open_when_free();
+    assert_eq!(checked(&mut e), ["one.ARW"]);
+    e.file_ops.close_import_for_test();
+    e.open_when_free();
+    settle(&mut e);
+    assert_eq!(checked(&mut e), ["three.ARW", "two.ARW"]);
+    Ok(())
+}
+
 /// Dropping a directory whose name happens to end in a photo extension
 /// (for example `trip.dng`) is detected off the UI thread and routed through
 /// Add Photo Folder like any other folder drop.

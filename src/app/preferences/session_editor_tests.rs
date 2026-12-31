@@ -537,6 +537,7 @@ fn an_unclean_exit_without_saved_photo_or_view_clears_selection_silently() -> an
 #[test]
 fn an_explicit_cli_photo_still_opens_after_an_unclean_exit() -> anyhow::Result<()> {
     use crate::app::preferences::session::{LibraryLayout, Session};
+    use crate::window_platform::running;
 
     let dir = tempfile::tempdir()?;
     let (catalog, [a, b], [_, b_path], _) = two_photo_catalog(&dir)?;
@@ -544,6 +545,8 @@ fn an_explicit_cli_photo_still_opens_after_an_unclean_exit() -> anyhow::Result<(
     let crashed = || Session {
         last_path: Some(catalog.clone()),
         selected_photo: Some(a),
+        // Where Lightroom is installed, first-run setup would hold the photo back.
+        onboarding_done: true,
         develop: true,
         library_layout: LibraryLayout {
             view: "loupe".into(),
@@ -556,8 +559,25 @@ fn an_explicit_cli_photo_still_opens_after_an_unclean_exit() -> anyhow::Result<(
     let first = Editor::with_context(&ctx, None, crashed(), Some(session_file.clone()));
     drop(first);
 
-    let mut second = Editor::with_context(&ctx, Some(b_path), crashed(), Some(session_file));
+    // As `run` launches it: the photo comes from the queue of the copy that listens.
+    let meeting = tempfile::tempdir()?;
+    let paths = vec![b_path];
+    let running::Launch::Open(later) = running::launch(meeting.path(), &paths) else {
+        panic!("no other copy runs");
+    };
+    let launched = crate::app::Launched {
+        paths,
+        later: Some(later),
+    };
+    let mut second = Editor::with_context_launched(&ctx, launched, crashed(), Some(session_file));
+    let until = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !second.files_wait() {
+        assert!(std::time::Instant::now() < until, "the photo never came");
+        second.accept_later_launches();
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     settle_catalog(&mut second, &ctx);
+    second.open_when_free();
     assert_eq!(second.core.module, Module::Develop);
     assert_eq!(second.core.document.catalog_photo, Some(b));
     assert!(!second.core.messages.has_entry_with("did not close cleanly"));
