@@ -674,18 +674,17 @@ impl Editor {
         self.open_paths(paths);
     }
 
-    /// Opens the files another app sent, once the editor can: a
+    /// Opens the files another app or a later launch sent, once the editor can: a
     /// catalog still opening, first-run setup, a window that is open, work under way
     /// or a close would hide, refuse or replace them. The app that sent them was told they opened,
     /// so until then they stay where they wait.
-    #[cfg(target_os = "macos")]
     pub(in crate::app) fn open_when_free(&mut self) {
         if self.free_for_files() {
-            self.open_paths(crate::window_platform::open_files::take());
+            let files = self.sent_files();
+            self.open_paths(files);
         }
     }
     /// Whether nothing would hide, refuse or replace files opened now.
-    #[cfg(target_os = "macos")]
     pub(in crate::app) fn free_for_files(&self) -> bool {
         !(self.core.activity.is_busy()
             || self.core.activity.is_importing()
@@ -697,6 +696,41 @@ impl Editor {
             || !self.file_ops.is_idle()
             || self.core.close.is_active())
     }
+    /// Whether files other apps or later launches sent wait to open.
+    pub(in crate::app) fn files_wait(&self) -> bool {
+        #[cfg(target_os = "macos")]
+        if crate::window_platform::open_files::waiting() {
+            return true;
+        }
+        self.later_launches
+            .as_ref()
+            .is_some_and(|later| later.waiting())
+    }
+    /// Accepts what later launches sent, to open once the editor is free. Not while
+    /// quitting is asked about: those launches then open the photos themselves.
+    /// Whether there was any.
+    pub(in crate::app) fn accept_later_launches(&self) -> bool {
+        !self.core.close.is_active()
+            && self
+                .later_launches
+                .as_ref()
+                .is_some_and(|later| later.accept())
+    }
+    /// The files of one request waiting to open, if any.
+    fn sent_files(&self) -> Vec<PathBuf> {
+        #[cfg(target_os = "macos")]
+        {
+            let files = crate::window_platform::open_files::take();
+            if !files.is_empty() {
+                return files;
+            }
+        }
+        self.later_launches
+            .as_ref()
+            .map(|later| later.take())
+            .unwrap_or_default()
+    }
+
     /// Routes external paths (CLI launch, file manager open, or drag-and-drop).
     pub(in crate::app) fn open_paths(&mut self, paths: Vec<PathBuf>) {
         if paths.is_empty() {

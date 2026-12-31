@@ -20,6 +20,8 @@ use std::{path::PathBuf, sync::mpsc};
 pub(crate) struct Editor {
     /// UI-free desktop core state and infrastructure.
     pub(in crate::app) core: Box<core::AppCore>,
+    /// What launches after this one open here; none in an isolated test.
+    later_launches: Option<crate::window_platform::running::Listener>,
     #[cfg(target_os = "macos")]
     native_menu: bool,
     /// The key map's commands chosen from the menu, run by the next frame's
@@ -722,6 +724,7 @@ impl Editor {
         }));
         let mut app = Self {
             core,
+            later_launches: None,
             #[cfg(target_os = "macos")]
             native_menu: false,
             #[cfg(any(target_os = "macos", test))]
@@ -1036,7 +1039,6 @@ impl eframe::App for Editor {
     fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let host = crate::app::shell::workspace::host_state_from_ctx(ctx, false);
         let schedule = self.tick(host);
-        #[cfg(target_os = "macos")]
         self.take_sent_files(ctx);
         self.presentation.flush_retired();
         crate::app::shell::workspace::apply_tick_schedule(ctx, schedule);
@@ -1184,7 +1186,8 @@ fn windows_window_icon() -> Option<egui::IconData> {
     })
 }
 
-/// Runs the desktop app, opening photos with `libraries`. A panic that ends it
+/// Runs the desktop app, opening photos with `libraries`, or hands `paths` to the
+/// copy already running ([`running`](crate::window_platform::running)). A panic that ends it
 /// is an error, and every panic is recorded in the crash log; see
 /// [`crash_log`](shell::crash_log).
 pub fn run(
@@ -1193,13 +1196,22 @@ pub fn run(
     libraries: crate::libraries::Libraries,
 ) -> anyhow::Result<()> {
     crate::app::shell::crash_log::install();
-    crate::app::shell::crash_log::run_catching(|| run_window(paths, launch, libraries))
+    crate::app::shell::crash_log::run_catching(|| {
+        use crate::window_platform::running;
+        let later = match running::folder().map(|folder| running::launch(&folder, &paths)) {
+            Some(running::Launch::Sent) => return Ok(()),
+            Some(running::Launch::Open(later)) => Some(later),
+            None => None,
+        };
+        run_window(paths, launch, libraries, later)
+    })
 }
 
 fn run_window(
     paths: Vec<PathBuf>,
     launch: crate::updates::Launch,
     libraries: crate::libraries::Libraries,
+    later: Option<crate::window_platform::running::Listener>,
 ) -> anyhow::Result<()> {
     let session = crate::app::preferences::session::load_session();
     let options = eframe::NativeOptions {
@@ -1254,6 +1266,11 @@ fn run_window(
                 crate::window_platform::quit::through_close_guard(cc);
                 #[allow(unused_mut)]
                 let mut editor = Editor::new(cc, paths, session, launch, libraries);
+                if let Some(later) = &later {
+                    let ctx = cc.egui_ctx.clone();
+                    later.wake_with(std::sync::Arc::new(move || ctx.request_repaint()));
+                }
+                editor.later_launches = later;
                 #[cfg(target_os = "macos")]
                 {
                     let ctx = cc.egui_ctx.clone();
